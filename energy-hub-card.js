@@ -791,6 +791,7 @@ class EnergyHubCard extends HTMLElement {
           .tg i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .2s}
           .tg.on{background:var(--c)}.tg.on i{left:25px}.tg:disabled{opacity:.4;cursor:default}
           .sst{font-weight:600}
+          .swn{margin-top:8px;font-size:11px;color:var(--secondary-text-color,#999);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
           .inf{font:inherit;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color);border-radius:50%;width:34px;height:34px;padding:0;display:flex;align-items:center;justify-content:center}
           .inf ha-icon{--mdc-icon-size:22px;display:flex}
           .pn{box-sizing:border-box;width:76px;height:76px;justify-self:center;border-radius:50%;border:3px solid var(--c);display:flex;flex-direction:column;
@@ -2011,8 +2012,20 @@ class EnergyHubCard extends HTMLElement {
     if (ok.includes(dom(d.entity))) return d.entity;
     const reg = h.entities && h.entities[d.entity];
     if (!reg || !reg.device_id) return null;
-    const c = Object.keys(h.entities).filter((id) => h.entities[id].device_id === reg.device_id && ok.includes(dom(id)) && h.states[id]);
-    return c.find((id) => dom(id) === 'switch') || c[0] || null;
+    let c = Object.keys(h.entities).filter((id) => h.entities[id].device_id === reg.device_id && ok.includes(dom(id)) && h.states[id]);
+    if (!c.length) return null;
+    // a device can have several switches (child lock, LED, overload protection...): prefer the main one
+    const main = c.filter((id) => !h.entities[id].entity_category && !h.entities[id].hidden);
+    if (main.length) c = main;
+    const base = d.entity.split('.')[1].replace(/_(current_|active_)?(power|consumption|energy|watts?|w)$/, '');
+    const score = (id) => {
+      const o = id.split('.')[1];
+      let sc = { switch: 3, light: 2, fan: 2, input_boolean: 1 }[dom(id)] || 0;
+      if (o === base) sc += 20;
+      else if (o.startsWith(base) || base.startsWith(o)) sc += 10;
+      return sc - o.length / 100; // among equals the shortest name is normally the main relay
+    };
+    return c.sort((a, b) => score(b) - score(a))[0];
   }
 
   _tap(d) {
@@ -2030,10 +2043,12 @@ class EnergyHubCard extends HTMLElement {
     scrim.innerHTML =
       '<div class="pop sw"><div class="ph"><ha-icon></ha-icon><span class="pt"></span><span class="pv"></span><button class="px" type="button" aria-label="Close">✕</button></div>' +
       '<div class="swr"><button class="tg" type="button" role="switch"><i></i></button><span class="sst"></span><span class="gap"></span>' +
-      '<button class="inf" type="button" aria-label="Details"><ha-icon icon="mdi:information-outline"></ha-icon></button></div></div>';
+      '<button class="inf" type="button" aria-label="Details"><ha-icon icon="mdi:information-outline"></ha-icon></button></div><div class="swn"></div></div>';
     const q = (x) => scrim.querySelector(x);
     q('.ph ha-icon').setAttribute('icon', d.icon || 'mdi:flash');
     q('.pt').textContent = d.name || d.entity;
+    const sst = this._hass.states[sw];
+    q('.swn').textContent = (sst && sst.attributes.friendly_name ? sst.attributes.friendly_name + ' · ' : '') + sw; // which switch this controls
     q('.px').addEventListener('click', () => this._closeSwitch());
     scrim.addEventListener('click', (e) => {
       if (e.target === scrim) this._closeSwitch();
@@ -2045,11 +2060,26 @@ class EnergyHubCard extends HTMLElement {
     q('.tg').addEventListener('click', () => {
       const st = this._hass.states[sw];
       if (!st || st.state === 'unavailable') return;
-      this._hass.callService(sw.split('.')[0], st.state === 'on' ? 'turn_off' : 'turn_on', { entity_id: sw });
+      const to = this._swShown(this._swPop) === 'on' ? 'off' : 'on';
+      this._swPop.pend = { to, t: Date.now() }; // show the new position at once; it is dropped if the device doesn't follow
+      this._refreshSw();
+      setTimeout(() => this._refreshSw(), 5200);
+      this._hass.callService(sw.split('.')[0], to === 'on' ? 'turn_on' : 'turn_off', { entity_id: sw });
     });
     this._stage.appendChild(scrim);
     this._swPop = { el: scrim, d, sw };
     this._refreshSw();
+  }
+
+  // what the toggle shows: the real state, or the position just asked for while the device catches up (up to 5 s)
+  _swShown(p) {
+    const st = this._hass.states[p.sw];
+    const real = st && st.state === 'on' ? 'on' : 'off';
+    if (p.pend) {
+      if (p.pend.to === real || Date.now() - p.pend.t > 5000) p.pend = null;
+      else return p.pend.to;
+    }
+    return real;
   }
 
   _closeSwitch() {
@@ -2065,7 +2095,7 @@ class EnergyHubCard extends HTMLElement {
       return;
     }
     const st = this._hass.states[p.sw];
-    const on = !!st && st.state === 'on';
+    const on = this._swShown(p) === 'on';
     const un = !st || st.state === 'unavailable' || st.state === 'unknown';
     const tg = p.el.querySelector('.tg');
     tg.classList.toggle('on', on);
