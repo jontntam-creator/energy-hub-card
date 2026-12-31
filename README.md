@@ -114,6 +114,7 @@ devices:
 | `solar_max_power` | `6000` | Total array capacity (W); the icon is fully lit when `solar` + `solar_battery` reach this |
 | `battery` / `battery_invert` | | Single signed battery sensor fallback |
 | `grid_extra`, `solar_extra`, `house_extra`, `battery_extra` | | Optional second sensor shown in a small circle on the pylon, solar panel, house or battery (see [Extra readings](#extra-readings)). Batteries 2 and 3 take `extra` inside `batteries:` |
+| `switch_popup` | `true` | Tapping a load that has a switch opens a small panel with an on/off toggle and an information button (see [Switch panel](#switch-panel)). `false` goes straight to the sensor's details |
 | `extra_size` | `small` | Text size of the extra readings: `small`, or `large` (2 px bigger) |
 | `kw_decimals` | `1` | Decimal places for readings of 1 kW or more: `1` (1.2 kW) or `2` (1.23 kW) |
 | `max_scale` | `3` | How far the card may enlarge on a wide card. The whole layout keeps its proportions, so a card twice as wide is twice as tall. `1` = never enlarge beyond the natural size |
@@ -127,7 +128,7 @@ devices:
 | `fuse_rating` | `100` | Incoming fuse (A); pylon turns yellow/amber/red/purple at 30/60/75/85 % |
 | `grid_bands` | | Explicit `[[amps, colour], ...]` overriding the fuse-based bands |
 | `device_glow_max` | `2000` | W at which a device's glow is strongest |
-| `devices` | `[]` | Entity ids or `{entity, name, icon, color, source: grid, always_show, extra, enabled}`. `enabled: false` keeps a device's options but leaves it off the dashboard |
+| `devices` | `[]` | Entity ids or `{entity, name, icon, color, source: grid, always_show, switch, extra, enabled}`. `enabled: false` keeps a device's options but leaves it off the dashboard |
 | `auto_discover` | `false` | Also show power-class sensors that are drawing power |
 | `unknown` | `false` | Show an "Unknown" load: the house load minus every included device (idle and hidden ones count too; grid-fed loads are not part of it). Shown while above `hide_below`. Not shown when negative |
 | `unknown_name` / `unknown_color` | translated / `#9e9e9e` | Its name and colour |
@@ -148,6 +149,21 @@ devices:
 | `colors` | | `grid`, `battery`, `solar`, `charge_shimmer`, `battery_fill` |
 
 Devices not marked `source: grid` or `always_show` hide automatically when idle.
+
+### Switch panel
+
+Tap a single load and, if it has a switch, a small panel opens with an on/off toggle, an information button and a close button. The toggle switches the device on or off. The information button closes the panel and opens the usual sensor details, and closing those returns you to the card. The panel also shows the load's current power and updates live.
+
+The switch is found automatically: the card looks for a `switch`, `light`, `fan` or `input_boolean` on the same device as the power sensor (a switch-type entity used as the load itself works too). To use a different one, or when the sensor isn't tied to the switch's device, set it on the device:
+
+```yaml
+devices:
+  - entity: sensor.tv_plug_power
+    name: TV
+    switch: switch.tv_plug
+```
+
+Loads without a switch behave as before and go straight to the sensor details. This applies to single loads, including the ones listed inside an opened group, but not to groups, the pylon, solar panel, house or batteries. Set `switch_popup: false` to turn the panel off everywhere.
 
 ### Extra readings
 

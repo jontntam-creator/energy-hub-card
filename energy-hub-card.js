@@ -599,6 +599,7 @@ class EnergyHubCard extends HTMLElement {
       exclude: [],
       speed: 1, // pulse speed multiplier
       pulse_spacing: 26, // px between pulses (at the card's natural size)
+      switch_popup: true, // tapping a load that has a switch opens a toggle panel first (false = straight to the details)
       extra_size: 'small', // size of the second-reading circles: small | large (text 2px bigger)
       max_scale: 3, // the card may grow up to this many times its natural size on a wide screen (1 = never)
       inverter_limit: 11000, // W: maximum inverter / battery output; the battery outline is fully red at this discharge
@@ -666,6 +667,7 @@ class EnergyHubCard extends HTMLElement {
     this._hass = hass;
     if (!this._stage) this._init();
     this._update();
+    this._refreshSw();
   }
 
   connectedCallback() {
@@ -783,6 +785,14 @@ class EnergyHubCard extends HTMLElement {
           .pop .pv{font-weight:700;color:var(--primary-text-color);white-space:nowrap}
           .pop .px{font:inherit;line-height:1;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color);border-radius:50%;width:26px;height:26px;padding:0}
           .pop .pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:10px}
+          .pop.sw{width:min(92%,300px)}
+          .swr{display:flex;align-items:center;gap:12px}.swr .gap{flex:1}
+          .tg{position:relative;width:52px;height:30px;border-radius:15px;border:0;padding:0;cursor:pointer;background:var(--disabled-text-color,#555);transition:background .2s;flex:none}
+          .tg i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .2s}
+          .tg.on{background:var(--c)}.tg.on i{left:25px}.tg:disabled{opacity:.4;cursor:default}
+          .sst{font-weight:600}
+          .inf{font:inherit;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color);border-radius:50%;width:34px;height:34px;padding:0;display:flex;align-items:center;justify-content:center}
+          .inf ha-icon{--mdc-icon-size:22px;display:flex}
           .pn{box-sizing:border-box;width:76px;height:76px;justify-self:center;border-radius:50%;border:3px solid var(--c);display:flex;flex-direction:column;
               align-items:center;justify-content:center;text-align:center;cursor:pointer;line-height:1.15;transition:opacity .5s,box-shadow .5s}
           .pn.lw{border-style:dashed}
@@ -934,6 +944,7 @@ class EnergyHubCard extends HTMLElement {
         icon: d.icon || st?.attributes.icon || 'mdi:flash',
         color,
         pin: d.source === 'grid',
+        switch: d.switch || undefined, // optional explicit switch entity for the tap panel
         extra: d.extra || undefined, // optional second reading shown in a small circle on the node
         isUnknown: !!d.isUnknown,
       };
@@ -1508,7 +1519,7 @@ class EnergyHubCard extends HTMLElement {
     }
     L.pins.forEach((p) => {
       this._addNode('d:' + p.dev.entity, gx, sy + p.y, rg * 2, {
-        icon: p.dev.icon, color: col.grid, entity: p.dev.entity, label: p.dev.name, dropIconWhenSmall: true,
+        icon: p.dev.icon, color: col.grid, entity: p.dev.entity, label: p.dev.name, dropIconWhenSmall: true, tap: p.dev,
         extra: p.dev.extra, xa: (L.pinsBelow ? 1 : -1) * Math.PI / 2, // the cable arrives from the pylon, so the extra sits on the far side
       });
     });
@@ -1516,7 +1527,7 @@ class EnergyHubCard extends HTMLElement {
       const g = it.dev.isGroup;
       this._addNode('d:' + it.dev.entity, sx + it.x, sy + it.y, D, g
         ? { icon: it.dev.icon, dropIconWhenSmall: true, grp: true, badge: it.dev.members.length, color: it.dev.color, label: it.dev.name, onClick: () => this._toggle(it.dev.entity) }
-        : { noIcon: true, color: it.dev.color, entity: it.dev.isUnknown ? undefined : it.dev.entity, label: it.dev.name, extra: it.dev.extra, xa: Math.atan2(it.y, it.x) }); // the cable arrives from the hub: the extra sits opposite
+        : { noIcon: true, color: it.dev.color, entity: it.dev.isUnknown ? undefined : it.dev.entity, label: it.dev.name, tap: it.dev.isUnknown ? undefined : it.dev, extra: it.dev.extra, xa: Math.atan2(it.y, it.x) }); // the cable arrives from the hub: the extra sits opposite
     });
     this._placeExtras();
     if (this._open) this._expand(); // a rebuild (resize, a device appearing) keeps an open group open
@@ -1651,9 +1662,8 @@ class EnergyHubCard extends HTMLElement {
     if (o.onClick) {
       el.addEventListener('click', o.onClick);
     } else if (o.entity) {
-      el.addEventListener('click', () =>
-        this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: o.entity } }))
-      );
+      // a load with a switch opens a small switch panel first; everything else goes straight to the usual details
+      el.addEventListener('click', () => (o.tap ? this._tap(o.tap) : this._moreInfo(o.entity)));
     }
     this._stage.appendChild(el);
     this._nodes.set(key, {
@@ -1991,6 +2001,81 @@ class EnergyHubCard extends HTMLElement {
     this._hist = new EhcGridHistory(this);
   }
 
+  // ---- tap on a single load: if it has a switch, show a small panel with a toggle and an info button
+  _switchFor(d) {
+    const h = this._hass;
+    if (!h || this._c.switch_popup === false || !d || !d.entity) return null;
+    const dom = (id) => id.split('.')[0];
+    const ok = ['switch', 'light', 'fan', 'input_boolean'];
+    if (d.switch && h.states[d.switch]) return d.switch;
+    if (ok.includes(dom(d.entity))) return d.entity;
+    const reg = h.entities && h.entities[d.entity];
+    if (!reg || !reg.device_id) return null;
+    const c = Object.keys(h.entities).filter((id) => h.entities[id].device_id === reg.device_id && ok.includes(dom(id)) && h.states[id]);
+    return c.find((id) => dom(id) === 'switch') || c[0] || null;
+  }
+
+  _tap(d) {
+    const sw = this._switchFor(d);
+    if (sw) this._openSwitch(d, sw);
+    else this._moreInfo(d.entity);
+  }
+
+  _openSwitch(d, sw) {
+    this._closeSwitch();
+    const scrim = document.createElement('div');
+    scrim.className = 'scrim hold';
+    scrim.style.cssText = 'z-index:7';
+    scrim.style.setProperty('--c', d.color || 'var(--primary-color)');
+    scrim.innerHTML =
+      '<div class="pop sw"><div class="ph"><ha-icon></ha-icon><span class="pt"></span><span class="pv"></span><button class="px" type="button" aria-label="Close">✕</button></div>' +
+      '<div class="swr"><button class="tg" type="button" role="switch"><i></i></button><span class="sst"></span><span class="gap"></span>' +
+      '<button class="inf" type="button" aria-label="Details"><ha-icon icon="mdi:information-outline"></ha-icon></button></div></div>';
+    const q = (x) => scrim.querySelector(x);
+    q('.ph ha-icon').setAttribute('icon', d.icon || 'mdi:flash');
+    q('.pt').textContent = d.name || d.entity;
+    q('.px').addEventListener('click', () => this._closeSwitch());
+    scrim.addEventListener('click', (e) => {
+      if (e.target === scrim) this._closeSwitch();
+    });
+    q('.inf').addEventListener('click', () => {
+      this._closeSwitch();
+      this._moreInfo(d.entity); // closing the details returns to the card
+    });
+    q('.tg').addEventListener('click', () => {
+      const st = this._hass.states[sw];
+      if (!st || st.state === 'unavailable') return;
+      this._hass.callService(sw.split('.')[0], st.state === 'on' ? 'turn_off' : 'turn_on', { entity_id: sw });
+    });
+    this._stage.appendChild(scrim);
+    this._swPop = { el: scrim, d, sw };
+    this._refreshSw();
+  }
+
+  _closeSwitch() {
+    if (this._swPop) this._swPop.el.remove();
+    this._swPop = null;
+  }
+
+  _refreshSw() {
+    const p = this._swPop;
+    if (!p) return;
+    if (!p.el.isConnected) {
+      this._swPop = null;
+      return;
+    }
+    const st = this._hass.states[p.sw];
+    const on = !!st && st.state === 'on';
+    const un = !st || st.state === 'unavailable' || st.state === 'unknown';
+    const tg = p.el.querySelector('.tg');
+    tg.classList.toggle('on', on);
+    tg.disabled = un;
+    tg.setAttribute('aria-checked', on ? 'true' : 'false');
+    p.el.querySelector('.sst').textContent = un ? 'Unavailable' : on ? 'On' : 'Off';
+    const w = this._w(this._hass, p.d.entity);
+    p.el.querySelector('.pv').textContent = w == null || isNaN(w) ? '' : this._fmt(Math.abs(w));
+  }
+
   _moreInfo(entityId) {
     this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId } }));
   }
@@ -2020,7 +2105,7 @@ class EnergyHubCard extends HTMLElement {
       el.addEventListener('click', () => {
         if (lowTile) return this._toggleLow();
         this._arm();
-        this._moreInfo(m.entity);
+        this._tap(m);
       });
       grid.appendChild(el);
       return { entity: lowTile ? null : m.entity, low: lowTile, el, val: el.querySelector('.val') };
@@ -2129,7 +2214,7 @@ class EnergyHubCard extends HTMLElement {
         m.key, q.x, q.y, Dm,
         m.low
           ? { noIcon: true, grp: true, badge: low.length, color: dev.color, label: m.name, xn: true, onClick: () => this._toggleLow() }
-          : { noIcon: true, color: dev.color, entity: m.entity, label: m.name, xn: true }
+          : { noIcon: true, color: dev.color, entity: m.entity, label: m.name, xn: true, tap: m }
       );
       const el = this._nodes.get(m.key).el;
       if (!m.low) el.addEventListener('click', () => this._arm());
@@ -2445,6 +2530,7 @@ const EHC_TAB_DISPLAY = [
   { name: 'slot_hold_minutes', selector: EHC_NUM(0, 1440, 'min') },
   { name: 'hide_below', selector: EHC_NUM(0, 500, 'W') },
   { name: 'kw_decimals', selector: EHC_NUM(1, 2, '', 1) },
+  { name: 'switch_popup', selector: { boolean: {} } },
   { name: 'extra_size', selector: EHC_SEL([{ value: 'small', label: 'Small' }, { value: 'large', label: 'Large (text 2 px bigger)' }]) },
   { name: 'max_scale', selector: EHC_NUM(1, 5, '', 0.5) },
   { name: 'flow_min', selector: EHC_NUM(0, 500, 'W') },
@@ -2454,12 +2540,12 @@ const EHC_TAB_DISPLAY = [
 const EHC_TAB_LABELS = EHC_LABEL_KEYS.map((k) => ({ name: 'label_' + k, selector: { text: {} } }));
 const EHC_TABS = [['power', 'Power'], ['devices', 'Devices'], ['groups', 'Groups'], ['display', 'Display'], ['labels', 'Labels']];
 const EHC_EDITOR_DEFAULTS = {
-  phases: 1, battery_scale: 'large', house_position: 'grid', column_order: 'auto', slot_hold_minutes: 30, grid_invert: false, grid_history: true, kw_decimals: 1, extra_size: 'small', max_scale: 3, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
+  phases: 1, battery_scale: 'large', house_position: 'grid', column_order: 'auto', slot_hold_minutes: 30, grid_invert: false, grid_history: true, kw_decimals: 1, switch_popup: true, extra_size: 'small', max_scale: 3, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
   grouping: false, group_by: 'area', group_expand: 'popup', group_timeout: 20, group_ungrouped: 'ring', group_min: 2,
   unknown: false, auto_hold: 120, hide_below: 5, flow_min: 5, device_glow_max: 2000, speed: 1,
 };
 const EHC_EDITOR_LABELS = {
-  title: 'Title', grid: 'Grid power sensor (W)', grid_invert: 'Grid sensor is + for export', grid_history: 'Clicking the pylon shows import / export history', grid_extra: 'Extra reading (optional sensor)', battery_extra: 'Extra reading (optional sensor)', solar_extra: 'Extra reading (optional sensor)', house_extra: 'Extra reading on the house (optional sensor)', extra_size: 'Size of the extra readings', max_scale: 'Maximum enlargement on wide cards (1 = never enlarge)', kw_decimals: 'Decimal places for readings of 1 kW or more (1 or 2)', fuse_rating: 'Incoming fuse rating',
+  title: 'Title', grid: 'Grid power sensor (W)', grid_invert: 'Grid sensor is + for export', grid_history: 'Clicking the pylon shows import / export history', grid_extra: 'Extra reading (optional sensor)', battery_extra: 'Extra reading (optional sensor)', solar_extra: 'Extra reading (optional sensor)', house_extra: 'Extra reading on the house (optional sensor)', switch_popup: 'Tapping a load with a switch opens a toggle panel', extra_size: 'Size of the extra readings', max_scale: 'Maximum enlargement on wide cards (1 = never enlarge)', kw_decimals: 'Decimal places for readings of 1 kW or more (1 or 2)', fuse_rating: 'Incoming fuse rating',
   grid_current: 'Grid current sensor(s) (A, optional; several = per phase)', phases: 'Grid phases (used when no current sensor)',
   battery_scale: 'Battery size (shrinks automatically with 2 or 3 batteries)', battery_name: 'Name (optional)',
   b2_name: 'Name (optional)', b2_charge: 'Charge power (into battery, W)', b2_discharge: 'Discharge power (out to house, W)', b2_soc: 'State of charge (%)', b2_solar: 'Solar direct to this battery (W, optional)', b2_extra: 'Extra reading (optional sensor)', b2_limit: 'Max discharge (W; blank = inverter limit)',
@@ -2473,12 +2559,13 @@ const EHC_EDITOR_LABELS = {
   grouping: 'Group loads (by area or label)', group_by: 'Group by', group_labels: 'Only use these labels (optional)', group_expand: 'Show a group\'s members as',
   group_timeout: 'Close an opened group after (0 = never)', group_ungrouped: 'Loads with no group', group_min: 'Smallest group',
   exclude_words: 'Leave out devices with these words in their name (separate with commas)',
-  source_grid: 'Fed from grid directly - e.g. EV charger', always_show: 'Always show (never auto-hide)', extra: 'Extra reading (optional sensor, e.g. the car\'s charge %)', color: 'Colour (hex, optional)',
+  source_grid: 'Fed from grid directly - e.g. EV charger', always_show: 'Always show (never auto-hide)', switch: 'Switch for the tap panel (optional, found automatically from the same device)', extra: 'Extra reading (optional sensor, e.g. the car\'s charge %)', color: 'Colour (hex, optional)',
   unknown: 'Show an "Unknown" load (house load the devices do not account for)', unknown_name: 'Unknown load name (optional)', label_unknown: '"Unknown" label', label_low_demand: '"Low demand" label (groups)',
 };
 const EHC_DEVICE_SCHEMA = [
   { type: 'grid', name: '', schema: [{ name: 'name', selector: { text: {} } }, { name: 'icon', selector: { icon: {} } }] },
   { type: 'grid', name: '', schema: [{ name: 'source_grid', selector: { boolean: {} } }, { name: 'always_show', selector: { boolean: {} } }] },
+  { name: 'switch', selector: { entity: { domain: ['switch', 'light', 'fan', 'input_boolean'] } } },
   { name: 'extra', selector: EHC_ENT },
   { name: 'color', selector: { text: {} } },
 ];
