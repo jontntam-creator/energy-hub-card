@@ -154,6 +154,8 @@ Devices not marked `source: grid` or `always_show` hide automatically when idle.
 
 Tap a single load and, if it has a switch, a small panel opens with an on/off toggle, an information button and a close button. The toggle switches the device on or off. The information button closes the panel and opens the usual sensor details, and closing those returns you to the card. The panel also shows the load's current power and updates live.
 
+It also shows how much energy the load has used since midnight (local time), worked out from the power sensor's recorded history and refreshed every minute while the panel is open. This needs the sensor to be recorded; if no history is available it shows a dash. Sensors that report energy (kWh/Wh) are handled too, using the change since midnight.
+
 The switch is found automatically: the card looks for a `switch`, `light`, `fan` or `input_boolean` on the same device as the power sensor (a switch-type entity used as the load itself works too). To use a different one, or when the sensor isn't tied to the switch's device, set it on the device:
 
 ```yaml

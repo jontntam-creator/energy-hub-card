@@ -678,6 +678,7 @@ class EnergyHubCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    clearInterval(this._swTimer);
     if (this._hist) this._hist.close();
     clearTimeout(this._openT);
     this._open = null;
@@ -791,6 +792,8 @@ class EnergyHubCard extends HTMLElement {
           .tg i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .2s}
           .tg.on{background:var(--c)}.tg.on i{left:25px}.tg:disabled{opacity:.4;cursor:default}
           .sst{font-weight:600}
+          .swk{display:flex;justify-content:space-between;align-items:baseline;margin-top:12px;padding-top:10px;border-top:1px solid var(--divider-color,#444);font-size:13px;color:var(--secondary-text-color,#aaa)}
+          .swk b{font-size:15px;color:var(--primary-text-color)}
           .swn{margin-top:8px;font-size:11px;color:var(--secondary-text-color,#999);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
           .inf{font:inherit;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color);border-radius:50%;width:34px;height:34px;padding:0;display:flex;align-items:center;justify-content:center}
           .inf ha-icon{--mdc-icon-size:22px;display:flex}
@@ -2043,7 +2046,7 @@ class EnergyHubCard extends HTMLElement {
     scrim.innerHTML =
       '<div class="pop sw"><div class="ph"><ha-icon></ha-icon><span class="pt"></span><span class="pv"></span><button class="px" type="button" aria-label="Close">✕</button></div>' +
       '<div class="swr"><button class="tg" type="button" role="switch"><i></i></button><span class="sst"></span><span class="gap"></span>' +
-      '<button class="inf" type="button" aria-label="Details"><ha-icon icon="mdi:information-outline"></ha-icon></button></div><div class="swn"></div></div>';
+      '<button class="inf" type="button" aria-label="Details"><ha-icon icon="mdi:information-outline"></ha-icon></button></div><div class="swk"><span>Used since midnight</span><b>…</b></div><div class="swn"></div></div>';
     const q = (x) => scrim.querySelector(x);
     q('.ph ha-icon').setAttribute('icon', d.icon || 'mdi:flash');
     q('.pt').textContent = d.name || d.entity;
@@ -2069,6 +2072,8 @@ class EnergyHubCard extends HTMLElement {
     this._stage.appendChild(scrim);
     this._swPop = { el: scrim, d, sw };
     this._refreshSw();
+    this._swToday();
+    this._swTimer = setInterval(() => this._swToday(), 60000); // keep the total moving while the panel is open
   }
 
   // what the toggle shows: the real state, or the position just asked for while the device catches up (up to 5 s)
@@ -2085,6 +2090,50 @@ class EnergyHubCard extends HTMLElement {
   _closeSwitch() {
     if (this._swPop) this._swPop.el.remove();
     this._swPop = null;
+    clearInterval(this._swTimer);
+  }
+
+  // energy the load has used since local midnight, worked out from the recorded history of its sensor
+  async _swToday() {
+    const p = this._swPop;
+    if (!p) return clearInterval(this._swTimer);
+    if (!this._hass) return;
+    const h = this._hass;
+    const id = p.d.entity;
+    const out = p.el.querySelector('.swk b');
+    const show = (v) => {
+      if (this._swPop === p) out.textContent = v;
+    };
+    try {
+      const mid = new Date();
+      mid.setHours(0, 0, 0, 0);
+      const now = Date.now();
+      const r = await h.callWS({
+        type: 'history/history_during_period', start_time: mid.toISOString(), end_time: new Date(now).toISOString(),
+        entity_ids: [id], include_start_time_state: true, significant_changes_only: false, minimal_response: true, no_attributes: true,
+      });
+      const pts = (r[id] || [])
+        .map((x) => ({ t: Math.max(mid.getTime(), (x.lu != null ? x.lu : x.lc != null ? x.lc : Date.parse(x.last_updated) / 1000) * 1000), v: parseFloat(x.s != null ? x.s : x.state) }))
+        .filter((x) => !isNaN(x.v))
+        .sort((a, b) => a.t - b.t);
+      if (!pts.length) return show('–');
+      const unit = ((h.states[id] && h.states[id].attributes.unit_of_measurement) || '').toLowerCase();
+      let kwh = 0;
+      if (unit === 'kwh' || unit === 'wh' || unit === 'mwh') {
+        // an energy counter: what it gained since midnight
+        const f = { kwh: 1, wh: 0.001, mwh: 1000 }[unit];
+        kwh = Math.max(0, (pts[pts.length - 1].v - pts[0].v) * f);
+      } else {
+        const mul = ehcUnitMul(h, id);
+        pts.forEach((x, i) => {
+          const end = i + 1 < pts.length ? pts[i + 1].t : now;
+          if (x.v > 0) kwh += (x.v * mul * (end - x.t)) / 3.6e9; // each reading held until the next
+        });
+      }
+      show((kwh >= 100 ? kwh.toFixed(0) : kwh >= 10 ? kwh.toFixed(1) : kwh.toFixed(2)) + ' kWh');
+    } catch (_) {
+      show('–');
+    }
   }
 
   _refreshSw() {
