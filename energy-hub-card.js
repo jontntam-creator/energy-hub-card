@@ -551,6 +551,42 @@ class EhcGridHistory {
   }
 }
 
+// the switch that belongs to a load: the one named on the device, the load itself if it is a switch, or the main switch on the same device
+const EHC_SW_DOM = ['switch', 'light', 'fan', 'input_boolean'];
+const ehcSwCache = new WeakMap();
+const ehcFindSwitch = (h, d, ignoreExplicit) => {
+  if (!h || !d || !d.entity || d.no_switch) return null;
+  const dom = (id) => id.split('.')[0];
+  if (!ignoreExplicit && d.switch && h.states[d.switch]) return d.switch;
+  if (EHC_SW_DOM.includes(dom(d.entity))) return d.entity;
+  if (!h.entities || !h.entities[d.entity] || !h.entities[d.entity].device_id) return null;
+  let cache = ehcSwCache.get(h.entities);
+  if (!cache) ehcSwCache.set(h.entities, (cache = new Map()));
+  if (cache.has(d.entity)) {
+    const hit = cache.get(d.entity);
+    if (!hit || h.states[hit]) return hit;
+  }
+  const reg = h.entities[d.entity];
+  let c = Object.keys(h.entities).filter((id) => h.entities[id].device_id === reg.device_id && EHC_SW_DOM.includes(dom(id)) && h.states[id]);
+  let best = null;
+  if (c.length) {
+    // a device can have several switches (child lock, LED, overload protection...): prefer the main one
+    const main = c.filter((id) => !h.entities[id].entity_category && !h.entities[id].hidden);
+    if (main.length) c = main;
+    const base = d.entity.split('.')[1].replace(/_(current_|active_)?(power|consumption|energy|watts?|w)$/, '');
+    const score = (id) => {
+      const o = id.split('.')[1];
+      let sc = { switch: 3, light: 2, fan: 2, input_boolean: 1 }[dom(id)] || 0;
+      if (o === base) sc += 20;
+      else if (o.startsWith(base) || base.startsWith(o)) sc += 10;
+      return sc - o.length / 100; // among equals the shortest name is normally the main relay
+    };
+    best = c.sort((a, b) => score(b) - score(a))[0];
+  }
+  if (Object.keys(h.states).length) cache.set(d.entity, best);
+  return best;
+};
+
 class EnergyHubCard extends HTMLElement {
   constructor() {
     super();
@@ -875,6 +911,11 @@ class EnergyHubCard extends HTMLElement {
       const seen = this._sticky.get(id);
       return !!seen && now - seen < c.auto_hold * 1000;
     };
+    // a load whose switch is turned off draws nothing, but it stays on show so it can be switched back on
+    const swOff = (d) => {
+      const sw = ehcFindSwitch(h, d);
+      return !!sw && h.states[sw] && h.states[sw].state === 'off';
+    };
     // candidates: every configured device, plus (auto_discover) every power sensor. `vis` says whether it is on show right now.
     const cands = [];
     (c.devices || []).forEach((d) => {
@@ -883,7 +924,7 @@ class EnergyHubCard extends HTMLElement {
       if (d.extra) known.add(d.extra);
       if (d.enabled === false) return; // switched off in the editor: kept (with its options) but not shown, and not re-discovered
       // grid-fed loads (the car) and `always_show` devices never hide; everything else auto-hides when idle
-      cands.push({ d: { ...d }, vis: d.source === 'grid' || !!d.always_show || recent(d.entity) });
+      cands.push({ d: { ...d }, vis: d.source === 'grid' || !!d.always_show || recent(d.entity) || swOff(d) });
     });
     if (c.auto_discover) {
       const ex = (c.exclude || []).map((s) => s.toLowerCase());
@@ -897,7 +938,7 @@ class EnergyHubCard extends HTMLElement {
       }
       found.sort((a, b) => (ehcWatts(h, b.id) || 0) - (ehcWatts(h, a.id) || 0) || (a.id < b.id ? -1 : 1)); // largest first
       // without grouping only the active ones matter; with it the idle ones are kept so a group can list all its members
-      found.forEach((f) => cands.push({ d: { entity: f.id }, vis: f.vis, auto: true }));
+      found.forEach((f) => cands.push({ d: { entity: f.id }, vis: f.vis || swOff({ entity: f.id }), auto: true }));
     }
     const keep = (x) => x.vis; // only what is on show right now
     let list;
@@ -949,6 +990,7 @@ class EnergyHubCard extends HTMLElement {
         color,
         pin: d.source === 'grid',
         switch: d.switch || undefined, // optional explicit switch entity for the tap panel
+        no_switch: d.no_switch || undefined,
         extra: d.extra || undefined, // optional second reading shown in a small circle on the node
         isUnknown: !!d.isUnknown,
       };
@@ -2007,28 +2049,8 @@ class EnergyHubCard extends HTMLElement {
 
   // ---- tap on a single load: if it has a switch, show a small panel with a toggle and an info button
   _switchFor(d) {
-    const h = this._hass;
-    if (!h || this._c.switch_popup === false || !d || !d.entity) return null;
-    const dom = (id) => id.split('.')[0];
-    const ok = ['switch', 'light', 'fan', 'input_boolean'];
-    if (d.switch && h.states[d.switch]) return d.switch;
-    if (ok.includes(dom(d.entity))) return d.entity;
-    const reg = h.entities && h.entities[d.entity];
-    if (!reg || !reg.device_id) return null;
-    let c = Object.keys(h.entities).filter((id) => h.entities[id].device_id === reg.device_id && ok.includes(dom(id)) && h.states[id]);
-    if (!c.length) return null;
-    // a device can have several switches (child lock, LED, overload protection...): prefer the main one
-    const main = c.filter((id) => !h.entities[id].entity_category && !h.entities[id].hidden);
-    if (main.length) c = main;
-    const base = d.entity.split('.')[1].replace(/_(current_|active_)?(power|consumption|energy|watts?|w)$/, '');
-    const score = (id) => {
-      const o = id.split('.')[1];
-      let sc = { switch: 3, light: 2, fan: 2, input_boolean: 1 }[dom(id)] || 0;
-      if (o === base) sc += 20;
-      else if (o.startsWith(base) || base.startsWith(o)) sc += 10;
-      return sc - o.length / 100; // among equals the shortest name is normally the main relay
-    };
-    return c.sort((a, b) => score(b) - score(a))[0];
+    if (this._c.switch_popup === false) return null;
+    return ehcFindSwitch(this._hass, d);
   }
 
   _tap(d) {
@@ -2638,19 +2660,25 @@ const EHC_EDITOR_LABELS = {
   grouping: 'Group loads (by area or label)', group_by: 'Group by', group_labels: 'Only use these labels (optional)', group_expand: 'Show a group\'s members as',
   group_timeout: 'Close an opened group after (0 = never)', group_ungrouped: 'Loads with no group', group_min: 'Smallest group',
   exclude_words: 'Leave out devices with these words in their name (separate with commas)',
-  source_grid: 'Fed from grid directly - e.g. EV charger', always_show: 'Always show (never auto-hide)', switch: 'Switch for the tap panel (optional, found automatically from the same device)', extra: 'Extra reading (optional sensor, e.g. the car\'s charge %)', color: 'Colour (hex, optional)',
+  source_grid: 'Fed from grid directly - e.g. EV charger', always_show: 'Always show (never auto-hide)', switch: 'Switch for the tap panel (found automatically from the same device)', no_switch: 'No switch: tap goes straight to details, and the load hides when idle', extra: 'Extra reading (optional sensor, e.g. the car\'s charge %)', color: 'Colour (hex, optional)',
   unknown: 'Show an "Unknown" load (house load the devices do not account for)', unknown_name: 'Unknown load name (optional)', label_unknown: '"Unknown" label', label_low_demand: '"Low demand" label (groups)',
 };
 const EHC_DEVICE_SCHEMA = [
   { type: 'grid', name: '', schema: [{ name: 'name', selector: { text: {} } }, { name: 'icon', selector: { icon: {} } }] },
   { type: 'grid', name: '', schema: [{ name: 'source_grid', selector: { boolean: {} } }, { name: 'always_show', selector: { boolean: {} } }] },
   { name: 'switch', selector: { entity: { domain: ['switch', 'light', 'fan', 'input_boolean'] } } },
+  { name: 'no_switch', selector: { boolean: {} } },
   { name: 'extra', selector: EHC_ENT },
   { name: 'color', selector: { text: {} } },
 ];
-const ehcDevToForm = (d) => {
+const ehcDevToForm = (d, h) => {
   d = typeof d === 'string' ? { entity: d } : d || {};
   const { source, enabled, ...rest } = d;
+  // show the switch the card has found on its own, so the field is not left blank
+  if (!rest.switch && !rest.no_switch && rest.entity) {
+    const f = ehcFindSwitch(h, rest);
+    if (f) rest.switch = f;
+  }
   return { ...rest, source_grid: source === 'grid' };
 };
 const ehcFormToDev = (f) => {
@@ -2945,7 +2973,7 @@ class EnergyHubCardEditor extends HTMLElement {
     const byId = new Map(all.map((r) => [r.id, r]));
     this._rows.forEach((row) => {
       const r = byId.get(row.id);
-      if (row.form && r) row.form.data = { entity: row.id, ...ehcDevToForm(r.d) };
+      if (row.form && r) row.form.data = { entity: row.id, ...ehcDevToForm(r.d, this._hass) };
     });
   }
 
@@ -2983,7 +3011,7 @@ class EnergyHubCardEditor extends HTMLElement {
         det.appendChild(form);
         row.form = form;
         const cur = this._model().find((x) => x.id === r.id);
-        form.data = { entity: r.id, ...ehcDevToForm(cur && cur.d) };
+        form.data = { entity: r.id, ...ehcDevToForm(cur && cur.d, this._hass) };
       };
       det.addEventListener('toggle', () => det.open && build());
       // every device's options start collapsed; a dot after the word shows that the device has custom settings
@@ -3031,6 +3059,7 @@ class EnergyHubCardEditor extends HTMLElement {
     const devs = this._devices().slice();
     const i = devs.findIndex((d) => ehcEntId(d) === id);
     const o = ehcFormToDev({ ...value, entity: id });
+    if (o.switch && o.switch === ehcFindSwitch(this._hass, { entity: id }, true)) delete o.switch; // the automatic one needs no entry
     const plain = Object.keys(o).length === 1;
     if (plain && auto) {
       if (i >= 0) devs.splice(i, 1);
