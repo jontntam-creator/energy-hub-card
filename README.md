@@ -167,7 +167,7 @@ devices:
 
 In the visual editor the device's Options show the switch the card has found, so the field is not left blank; pick another one to override it. To turn the panel off for one load, switch on **No switch** (`no_switch: true`); a tap then goes straight to the sensor details.
 
-A load whose switch is turned off stays on the card (showing 0 W) instead of auto-hiding, so you can switch it back on. **No switch** turns that off too, and the load hides when idle as usual.
+A load you switch off from this panel stays on the card (showing 0 W) instead of auto-hiding, so you can switch it back on. Once it is on again, or after a page reload, it goes back to hiding when idle. Loads switched off anywhere else (the wall, another app) hide as usual.
 
 Loads without a switch behave as before and go straight to the sensor details. This applies to single loads, including the ones listed inside an opened group, but not to groups, the pylon, solar panel, house or batteries. Set `switch_popup: false` to turn the panel off everywhere.
 

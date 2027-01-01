@@ -591,6 +591,7 @@ class EnergyHubCard extends HTMLElement {
   constructor() {
     super();
     this._sticky = new Map();
+    this._offHeld = new Set(); // loads switched off from the tap panel: they stay on show until switched back on
     this._colIdx = new Map();
     this._slots = [];
     this._avg = new Map();
@@ -911,10 +912,16 @@ class EnergyHubCard extends HTMLElement {
       const seen = this._sticky.get(id);
       return !!seen && now - seen < c.auto_hold * 1000;
     };
-    // a load whose switch is turned off draws nothing, but it stays on show so it can be switched back on
+    // a load switched off from the tap panel draws nothing, but it stays on show so it can be switched back on;
+    // once its switch is on again (from anywhere) it goes back to hiding when idle. Loads turned off elsewhere hide as usual.
     const swOff = (d) => {
+      if (!this._offHeld.has(d.entity)) return false;
       const sw = ehcFindSwitch(h, d);
-      return !!sw && h.states[sw] && h.states[sw].state === 'off';
+      if (sw && h.states[sw] && h.states[sw].state === 'on') {
+        this._offHeld.delete(d.entity);
+        return false;
+      }
+      return true;
     };
     // candidates: every configured device, plus (auto_discover) every power sensor. `vis` says whether it is on show right now.
     const cands = [];
@@ -2086,6 +2093,8 @@ class EnergyHubCard extends HTMLElement {
       const st = this._hass.states[sw];
       if (!st || st.state === 'unavailable') return;
       const to = this._swShown(this._swPop) === 'on' ? 'off' : 'on';
+      if (to === 'off') this._offHeld.add(d.entity);
+      else this._offHeld.delete(d.entity);
       this._swPop.pend = { to, t: Date.now() }; // show the new position at once; it is dropped if the device doesn't follow
       this._refreshSw();
       setTimeout(() => this._refreshSw(), 5200);
